@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <title>Attendance Registration</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body {
+      font-family: "Tahoma", sans-serif;
+      background: linear-gradient(135deg, #f0f4f8, #d9e2ec);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: start;
+      min-height: 100vh;
+      margin: 0;
+      padding: 20px;
+    }
+
+    h1 {
+      color: #2b6777;
+      margin-bottom: 10px;
+      font-size: 28px;
+      text-align: center;
+    }
+
+    #reader {
+      width: 350px;
+      max-width: 90vw;
+      margin: 20px auto;
+      border: 3px solid #52ab98;
+      border-radius: 15px;
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 8px 16px rgba(0,0,0,0.15);
+    }
+
+    #result {
+      margin-top: 20px;
+      padding: 15px 25px;
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 5px 10px rgba(0,0,0,0.1);
+      color: #333;
+      font-size: 18px;
+      font-weight: bold;
+      text-align: center;
+      line-height: 1.6;
+    }
+
+    table {
+      margin-top: 25px;
+      border-collapse: collapse;
+      width: 90%;
+      max-width: 700px;
+      background: #fff;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+    }
+
+    th, td {
+      padding: 12px 15px;
+      text-align: center;
+      border-bottom: 1px solid #ddd;
+    }
+
+    th {
+      background: #2b6777;
+      color: white;
+    }
+
+    tr:hover {
+      background: #f1f1f1;
+    }
+
+    #downloadBtn {
+      margin-top: 20px;
+      padding: 10px 20px;
+      background: #2b6777;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 16px;
+      transition: 0.3s;
+    }
+
+    #downloadBtn:hover {
+      background: #52ab98;
+    }
+
+    footer {
+      margin-top: 40px;
+      font-size: 14px;
+      color: #555;
+      text-align: center;
+    }
+
+    footer span {
+      color: #2b6777;
+      font-weight: bold;
+    }
+  </style>
+  <!-- QR Scanner Library -->
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <!-- SheetJS (Excel Export) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+  <h1>📋 Attendance System</h1>
+  <div id="reader"></div>
+  <div id="result">📷 Scan the code to display the data here</div>
+
+  <table id="attendanceTable">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>ID</th>
+        <th>Scan Time</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <button id="downloadBtn">⬇️ Download Excel</button>
+
+  <footer>
+    Responsible Manager: <span>Ahmed Abu Al-Nasr</span>
+  </footer>
+
+  <script>
+    const scannedIDs = new Set(); // IDs المسجلة علشان ما تتكررش
+
+    // دالة مرِنة لاستخراج name/id من أي فورمات شائعة
+    function extractNameId(decodedText) {
+      let name = null, id = null;
+      let raw = String(decodedText || "").trim();
+
+      // 1) جرّب JSON (يدعم كمان JSON بسينجل كوتس)
+      if (/^\s*{[\s\S]*}\s*$/.test(raw)) {
+        let tryJson = raw;
+        if (!raw.includes('"') && raw.includes("'")) {
+          // حوّل السينجل كوتس لدابل كوتس لو مفيش دابل كوتس أصلاً
+          tryJson = raw.replace(/'/g, '"');
+        }
+        try {
+          const data = JSON.parse(tryJson);
+          if (data) {
+            if (data.name != null) name = String(data.name).trim();
+            if (data.id != null) id = String(data.id).trim();
+          }
+        } catch (e) { /* نكمل للفورمات التانية */ }
+      }
+
+      // 2) لو لسه مش طالعين، جرّب regex على نص عادي فيه name/id بعلامة : أو =
+      if (!name || !id) {
+        const normalized = raw
+          .replace(/[：﹕]+/g, ':')   // أنواع كولون غير ASCII
+          .replace(/\r/g, '')
+          .trim();
+
+        // name لحد id أو نهاية السطر
+        const nameMatch = normalized.match(/(?:^|\b)name\s*[:=]\s*["']?(.+?)["']?(?=\s*(?:id\s*[:=]|$))/i);
+        if (!name && nameMatch) name = nameMatch[1].trim();
+
+        // id: حروف/أرقام وشرطة
+        const idMatch = normalized.match(/(?:^|\b)id\s*[:=]\s*["']?([\p{L}\p{N}\-]+)["']?/iu);
+        if (!id && idMatch) id = idMatch[1].trim();
+      }
+
+      // 3) fallback أخير: التوكنز — أول رقم طويل يبقى ID، وأول كلمة مش رقم تبقى Name
+      if (!name || !id) {
+        const tokens = raw
+          .replace(/[^\p{L}\p{N}\s:=-]+/gu, ' ')
+          .split(/\s+/)
+          .filter(t => t && !/^name:?$/i.test(t) && !/^id:?$/i.test(t));
+
+        if (!id) {
+          const idTok = tokens.find(t => /^\d{3,}$/.test(t));
+          if (idTok) id = idTok;
+        }
+        if (!name) {
+          const nameTok = tokens.find(t => /[^\d]/.test(t));
+          if (nameTok) name = nameTok;
+        }
+      }
+
+      // تنظيف نهائي
+      const clean = v => v ? v.replace(/^["'\s]+|["'\s]+$/g, '') : v;
+      name = clean(name) || 'Unknown';
+      id = clean(id) || 'Unknown';
+
+      return { name, id };
+    }
+
+    function onScanSuccess(decodedText) {
+      // console.log("RAW:", decodedText); // لو احتجت تشوف اللي خارج من QR
+      const { name, id } = extractNameId(decodedText);
+      const time = new Date().toLocaleString();
+
+      if (id === 'Unknown' && name === 'Unknown') {
+        document.getElementById('result').innerHTML =
+          `⚠️ Invalid format: ${decodedText}`;
+        return;
+      }
+
+      if (scannedIDs.has(id)) {
+        document.getElementById('result').innerHTML =
+          `⚠️ ID ${id} is already registered!`;
+        return;
+      }
+
+      scannedIDs.add(id);
+
+      document.getElementById('result').innerHTML =
+        `✅ Attendance Recorded<br>👤 Name: ${name}<br>🆔 ID: ${id}<br>⏰ Time: ${time}`;
+
+      const tableBody = document.querySelector("#attendanceTable tbody");
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>${name}</td>
+        <td>${id}</td>
+        <td>${time}</td>
+      `;
+      tableBody.appendChild(row);
+    }
+
+    // تحميل الجدول كـ Excel
+    document.getElementById("downloadBtn").addEventListener("click", () => {
+      const table = document.getElementById("attendanceTable");
+      const wb = XLSX.utils.table_to_book(table, { sheet: "Attendance" });
+      XLSX.writeFile(wb, "attendance.xlsx");
+    });
+
+    // تفعيل الماسح
+    let html5QrcodeScanner = new Html5QrcodeScanner(
+      "reader",
+      { fps: 10, qrbox: { width: 250, height: 250 } },
+      false
+    );
+    html5QrcodeScanner.render(onScanSuccess);
+  </script>
+</body>
+</html>
